@@ -81,6 +81,49 @@ async function ir() {
   }
 }
 ir();
+// «Vigilar carpeta» de Termos (16-12-2026): Chrome no deja elegir carpetas al panel porque va en un marco; esta página sí.
+// El panel pide por mensajes elegir la carpeta, el permiso o la lista de PDF, y la app se los pasa (solo leer).
+const idb = (modo, fn) => new Promise((ok, ko) => {
+  const r = indexedDB.open('vn-app', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onerror = () => ko(r.error);
+  r.onsuccess = () => { const tx = r.result.transaction('kv', modo), q = fn(tx.objectStore('kv')); tx.oncomplete = () => ok(q && q.result); tx.onerror = () => ko(tx.error); };
+});
+let carpeta;
+const laCarpeta = async () => (carpeta !== undefined ? carpeta : (carpeta = await idb('readonly', s => s.get('carpetaTermos')).catch(() => null) || null));
+async function pdfs(dir) {
+  const out = [];
+  const recorrer = async (d, nivel) => {
+    for await (const h of d.values()) {
+      if (h.kind === 'directory' && nivel < 1) await recorrer(h, nivel + 1);
+      else if (h.kind === 'file' && /\.pdf$/i.test(h.name)) out.push({ ruta: d.name + '/' + h.name, f: await h.getFile() });
+    }
+  };
+  await recorrer(dir, 0);
+  return out;
+}
+addEventListener('message', async e => {
+  if (!marco || e.source !== marco.contentWindow || !e.data || !e.data.vig) return;
+  let origen;
+  try { origen = new URL(actual).origin; } catch { return; }
+  if (e.origin !== origen) return;
+  const { vig, id } = e.data, responder = x => marco.contentWindow.postMessage({ vigR: 1, id, ...x }, origen);
+  try {
+    if (vig === 'hola') return responder({ puede: 'showDirectoryPicker' in window });
+    if (vig === 'elegir') {
+      carpeta = await showDirectoryPicker({ id: 'termos-logtag', mode: 'read' });
+      await idb('readwrite', s => s.put(carpeta, 'carpetaTermos'));
+      return responder({ nombre: carpeta.name });
+    }
+    const c = await laCarpeta();
+    if (vig === 'dejar') { carpeta = null; await idb('readwrite', s => s.delete('carpetaTermos')); return responder({ ok: true }); }
+    if (!c) return responder({ error: 'NotFoundError' });
+    if (vig === 'estado') return responder({ nombre: c.name, permiso: await c.queryPermission({ mode: 'read' }) });
+    if (vig === 'permiso') return responder({ nombre: c.name, permiso: await c.requestPermission({ mode: 'read' }) });
+    if (vig === 'listar') return responder({ archivos: await pdfs(c) });
+    responder({ error: 'NotSupportedError' });
+  } catch (err) { responder({ error: err.name || 'Error' }); }
+});
 </script>
 </body>
 </html>
